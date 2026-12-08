@@ -12,6 +12,7 @@ import (
 	"io/ioutil"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -275,6 +276,9 @@ func (ca *SelfSignCA) GetRootCA() *x509.Certificate {
 }
 
 func (ca *SelfSignCA) GetCert(commonName string) (*tls.Certificate, error) {
+	if strings.TrimSpace(commonName) == "" {
+		return nil, errors.New("certificate identity is empty")
+	}
 	ca.cacheMu.Lock()
 	if val, ok := ca.cache.Get(commonName); ok {
 		ca.cacheMu.Unlock()
@@ -301,6 +305,9 @@ func (ca *SelfSignCA) GetCert(commonName string) (*tls.Certificate, error) {
 }
 
 func (ca *SelfSignCA) DummyCert(commonName string) (*tls.Certificate, error) {
+	if strings.TrimSpace(commonName) == "" {
+		return nil, errors.New("certificate identity is empty")
+	}
 	log.Debugf("ca DummyCert: %v", commonName)
 
 	tmpl, err := ucert.NewTemplate(
