@@ -648,6 +648,16 @@ func (a *interceptor) attack(res http.ResponseWriter, req *http.Request) {
 		res.WriteHeader(502)
 		return
 	}
+	// Stream observers wrap req.Body, hiding its known length from net/http.
+	// Preserve incoming framing without buffering or inventing a length for
+	// genuinely unknown streams. An empty body must remain bodyless even when
+	// an observer wrapped http.NoBody.
+	if f.Stream && req.ContentLength >= 0 {
+		proxyReq.ContentLength = req.ContentLength
+		if req.ContentLength == 0 {
+			proxyReq.Body = http.NoBody
+		}
+	}
 
 	for key, value := range f.Request.Header {
 		for _, v := range value {
