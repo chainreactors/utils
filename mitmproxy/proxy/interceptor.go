@@ -234,11 +234,15 @@ func (a *interceptor) serverTlsHandshake(ctx context.Context, connCtx *ConnConte
 	proxy := a.proxy
 	clientHello := connCtx.ClientConn.clientHello
 	serverConn := connCtx.ServerConn
+	serverName, err := tlsIdentity(clientHello.ServerName, serverConn.Address)
+	if err != nil {
+		return err
+	}
 
 	serverTlsConfig := &tls.Config{
 		InsecureSkipVerify: proxy.Opts.SslInsecure,
 		KeyLogWriter:       helper.GetTlsKeyLogWriter(),
-		ServerName:         clientHello.ServerName,
+		ServerName:         serverName,
 		NextProtos:         clientHello.SupportedProtos,
 		CipherSuites:       clientHello.CipherSuites,
 	}
@@ -409,7 +413,7 @@ func (a *interceptor) httpsTlsDial(ctx context.Context, cconn net.Conn, conn net
 				}
 			}
 
-			c, err := a.ca.GetCert(chi.ServerName)
+			c, err := a.certificateForTarget(chi.ServerName, connCtx.ServerConn.Address)
 			if err != nil {
 				return nil, err
 			}
@@ -474,7 +478,7 @@ func (a *interceptor) httpsLazyAttack(ctx context.Context, cconn net.Conn, req *
 		SessionTicketsDisabled: true,
 		GetConfigForClient: func(chi *tls.ClientHelloInfo) (*tls.Config, error) {
 			connCtx.ClientConn.clientHello = chi
-			c, err := a.ca.GetCert(chi.ServerName)
+			c, err := a.certificateForTarget(chi.ServerName, req.Host)
 			if err != nil {
 				return nil, err
 			}
@@ -643,6 +647,16 @@ func (a *interceptor) attack(res http.ResponseWriter, req *http.Request) {
 		}
 		res.WriteHeader(502)
 		return
+	}
+	// Stream observers wrap req.Body, hiding its known length from net/http.
+	// Preserve incoming framing without buffering or inventing a length for
+	// genuinely unknown streams. An empty body must remain bodyless even when
+	// an observer wrapped http.NoBody.
+	if f.Stream && req.ContentLength >= 0 {
+		proxyReq.ContentLength = req.ContentLength
+		if req.ContentLength == 0 {
+			proxyReq.Body = http.NoBody
+		}
 	}
 
 	for key, value := range f.Request.Header {
