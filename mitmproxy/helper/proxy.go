@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
-	"errors"
 	"net"
 	"net/http"
 	"net/url"
@@ -14,6 +13,33 @@ import (
 
 	"golang.org/x/net/proxy"
 )
+
+// ProxyConnectError reports a non-200 reply from an upstream HTTP proxy to a
+// CONNECT request. Error returns the status text so existing message checks
+// such as "Proxy Authentication Required" keep working.
+type ProxyConnectError struct {
+	StatusCode int
+	Status     string
+	RetryAfter string
+}
+
+func newProxyConnectError(resp *http.Response) *ProxyConnectError {
+	e := &ProxyConnectError{
+		StatusCode: resp.StatusCode,
+		Status:     "unknown status code",
+		RetryAfter: resp.Header.Get("Retry-After"),
+	}
+	if _, text, ok := strings.Cut(resp.Status, " "); ok {
+		e.Status = text
+	}
+	return e
+}
+
+func (e *ProxyConnectError) Error() string { return e.Status }
+
+func (e *ProxyConnectError) ProxyStatusCode() int { return e.StatusCode }
+
+func (e *ProxyConnectError) ProxyRetryAfter() string { return e.RetryAfter }
 
 // GetProxyConn connect proxy
 // ref: http/transport.go dialConn func
@@ -91,12 +117,8 @@ func GetProxyConn(ctx context.Context, proxyUrl *url.URL, address string, sslIns
 			return nil, err
 		}
 		if resp.StatusCode != 200 {
-			_, text, ok := strings.Cut(resp.Status, " ")
 			conn.Close()
-			if !ok {
-				return nil, errors.New("unknown status code")
-			}
-			return nil, errors.New(text)
+			return nil, newProxyConnectError(resp)
 		}
 		return conn, nil
 	}
