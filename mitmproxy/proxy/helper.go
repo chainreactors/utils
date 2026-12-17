@@ -114,22 +114,35 @@ func validRetryAfter(v string) bool {
 	return err == nil
 }
 
-const upstreamRateLimitedMessage = "upstream proxy rate limited"
+const (
+	upstreamRateLimitedMessage   = "upstream proxy rate limited"
+	upstreamTunnelRefusedMessage = "upstream proxy refused the tunnel (403), not a response from the target"
+)
 
 // writeUpstreamDialError answers a request whose upstream dial failed. A 429
 // from the upstream proxy is passed through, with its Retry-After when valid,
-// so clients can back off; everything else is an empty 502.
+// so clients can back off. A 403 from the upstream proxy is passed through and
+// labelled as the proxy refusing the tunnel, so clients do not mistake it for
+// a response from the target. Everything else is an empty 502.
 func writeUpstreamDialError(w http.ResponseWriter, err error) {
 	code, retryAfter := upstreamProxyStatus(err)
-	if code != http.StatusTooManyRequests {
+	var proxyError, body string
+	switch code {
+	case http.StatusTooManyRequests:
+		proxyError = upstreamRateLimitedMessage
+		body = fmt.Sprintf("%s (%d)", upstreamRateLimitedMessage, code)
+		if validRetryAfter(retryAfter) {
+			w.Header().Set("Retry-After", retryAfter)
+		}
+	case http.StatusForbidden:
+		proxyError = upstreamTunnelRefusedMessage
+		body = upstreamTunnelRefusedMessage
+	default:
 		w.WriteHeader(http.StatusBadGateway)
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("X-Proxy-Error", upstreamRateLimitedMessage)
-	if validRetryAfter(retryAfter) {
-		w.Header().Set("Retry-After", retryAfter)
-	}
+	w.Header().Set("X-Proxy-Error", proxyError)
 	w.WriteHeader(code)
-	fmt.Fprintf(w, "%s (%d)\n", upstreamRateLimitedMessage, code)
+	fmt.Fprintln(w, body)
 }

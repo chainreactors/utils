@@ -150,6 +150,7 @@ func TestUpstreamProxyStatusIsForwarded(t *testing.T) {
 		{name: "429-with-http-date", upstream: upstreamCase{status: 429, retryAfter: "Wed, 21 Oct 2015 07:28:00 GMT"}, want: 429, retryAfter: "Wed, 21 Oct 2015 07:28:00 GMT"},
 		{name: "429-with-invalid-retry-after", upstream: upstreamCase{status: 429, retryAfter: "soon"}, want: 429},
 		{name: "429-without-retry-after", upstream: upstreamCase{status: 429}, want: 429},
+		{name: "403", upstream: upstreamCase{status: 403, retryAfter: "7"}, want: 403},
 		{name: "503", upstream: upstreamCase{status: 503, retryAfter: "7"}, want: 502},
 		{name: "504", upstream: upstreamCase{status: 504}, want: 502},
 		{name: "407", upstream: upstreamCase{status: 407}, want: 502, wantHTTP: 407},
@@ -237,6 +238,17 @@ func TestUpstreamProxyStatusIsForwarded(t *testing.T) {
 							}
 							if got := resp.Header.Get("Retry-After"); got != tc.retryAfter {
 								t.Fatalf("Retry-After = %q, want %q", got, tc.retryAfter)
+							}
+						case 403:
+							const refused = "upstream proxy refused the tunnel (403), not a response from the target"
+							if proxyErr != refused || string(body) != refused+"\n" {
+								t.Fatalf("X-Proxy-Error = %q, body = %q", proxyErr, body)
+							}
+							if got := resp.Header.Get("Content-Type"); got != "text/plain; charset=utf-8" {
+								t.Fatalf("Content-Type = %q", got)
+							}
+							if got := resp.Header.Get("Retry-After"); got != "" {
+								t.Fatalf("Retry-After = %q, want none", got)
 							}
 						case 502:
 							if proxyErr != "" || len(body) != 0 || resp.Header.Get("Retry-After") != "" {
