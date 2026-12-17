@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -83,4 +84,65 @@ func httpError(w http.ResponseWriter, error string, code int) {
 	w.Header().Set("Proxy-Authenticate", `Basic realm="proxy"`)
 	w.WriteHeader(code)
 	fmt.Fprintln(w, error)
+}
+
+// upstreamProxyStatus returns the status an upstream proxy returned to a
+// failed CONNECT, taken from any error in the chain that exposes
+// ProxyStatusCode (and optionally ProxyRetryAfter), such as
+// helper.ProxyConnectError. It returns 0 when err carries no status.
+func upstreamProxyStatus(err error) (code int, retryAfter string) {
+	var statusErr interface{ ProxyStatusCode() int }
+	if !errors.As(err, &statusErr) {
+		return 0, ""
+	}
+	if r, ok := statusErr.(interface{ ProxyRetryAfter() string }); ok {
+		retryAfter = r.ProxyRetryAfter()
+	}
+	return statusErr.ProxyStatusCode(), retryAfter
+}
+
+// validRetryAfter reports whether v is a Retry-After value as defined by
+// RFC 9110: a non-negative integer number of seconds or an HTTP-date.
+func validRetryAfter(v string) bool {
+	if v == "" {
+		return false
+	}
+	if strings.Trim(v, "0123456789") == "" {
+		return true
+	}
+	_, err := http.ParseTime(v)
+	return err == nil
+}
+
+const (
+	upstreamRateLimitedMessage   = "upstream proxy rate limited"
+	upstreamTunnelRefusedMessage = "upstream proxy refused the tunnel (403), not a response from the target"
+)
+
+// writeUpstreamDialError answers a request whose upstream dial failed. A 429
+// from the upstream proxy is passed through, with its Retry-After when valid,
+// so clients can back off. A 403 from the upstream proxy is passed through and
+// labelled as the proxy refusing the tunnel, so clients do not mistake it for
+// a response from the target. Everything else is an empty 502.
+func writeUpstreamDialError(w http.ResponseWriter, err error) {
+	code, retryAfter := upstreamProxyStatus(err)
+	var proxyError, body string
+	switch code {
+	case http.StatusTooManyRequests:
+		proxyError = upstreamRateLimitedMessage
+		body = fmt.Sprintf("%s (%d)", upstreamRateLimitedMessage, code)
+		if validRetryAfter(retryAfter) {
+			w.Header().Set("Retry-After", retryAfter)
+		}
+	case http.StatusForbidden:
+		proxyError = upstreamTunnelRefusedMessage
+		body = upstreamTunnelRefusedMessage
+	default:
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("X-Proxy-Error", proxyError)
+	w.WriteHeader(code)
+	fmt.Fprintln(w, body)
 }

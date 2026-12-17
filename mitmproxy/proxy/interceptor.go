@@ -687,7 +687,7 @@ func (a *interceptor) attack(res http.ResponseWriter, req *http.Request) {
 					httpError(res, "", http.StatusProxyAuthRequired)
 					return
 				}
-				res.WriteHeader(502)
+				writeUpstreamDialError(res, err)
 				return
 			}
 		}
