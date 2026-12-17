@@ -6,8 +6,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"regexp"
-	"strconv"
 	"strings"
 
 	log "github.com/sirupsen/logrus"
@@ -88,52 +86,50 @@ func httpError(w http.ResponseWriter, error string, code int) {
 	fmt.Fprintln(w, error)
 }
 
-var proxyConnectFailedStatus = regexp.MustCompile(`(?i)proxy CONNECT failed: (\d{3})`)
-
-// upstreamProxyStatus extracts the status an upstream proxy returned to a
-// failed CONNECT, either from a typed error (helper.ProxyConnectError or any
-// error exposing ProxyStatusCode) or from the "proxy CONNECT failed: NNN"
-// message used by custom dialers. It returns 0 when err carries no status.
+// upstreamProxyStatus returns the status an upstream proxy returned to a
+// failed CONNECT, taken from any error in the chain that exposes
+// ProxyStatusCode (and optionally ProxyRetryAfter), such as
+// helper.ProxyConnectError. It returns 0 when err carries no status.
 func upstreamProxyStatus(err error) (code int, retryAfter string) {
 	var statusErr interface{ ProxyStatusCode() int }
-	if errors.As(err, &statusErr) {
-		if r, ok := statusErr.(interface{ ProxyRetryAfter() string }); ok {
-			retryAfter = r.ProxyRetryAfter()
-		}
-		return statusErr.ProxyStatusCode(), retryAfter
+	if !errors.As(err, &statusErr) {
+		return 0, ""
 	}
-	if m := proxyConnectFailedStatus.FindStringSubmatch(err.Error()); m != nil {
-		code, _ = strconv.Atoi(m[1])
+	if r, ok := statusErr.(interface{ ProxyRetryAfter() string }); ok {
+		retryAfter = r.ProxyRetryAfter()
 	}
-	return code, ""
+	return statusErr.ProxyStatusCode(), retryAfter
 }
 
-var upstreamStatusMessages = map[int]string{
-	http.StatusTooManyRequests:    "upstream proxy rate limited",
-	http.StatusServiceUnavailable: "upstream proxy unavailable",
-	http.StatusGatewayTimeout:     "upstream proxy timed out",
+// validRetryAfter reports whether v is a Retry-After value as defined by
+// RFC 9110: a non-negative integer number of seconds or an HTTP-date.
+func validRetryAfter(v string) bool {
+	if v == "" {
+		return false
+	}
+	if strings.Trim(v, "0123456789") == "" {
+		return true
+	}
+	_, err := http.ParseTime(v)
+	return err == nil
 }
 
-// writeUpstreamDialError answers a request whose upstream dial failed. Rate
-// limiting and temporary unavailability reported by the upstream proxy are
-// passed through so clients can back off and retry; everything else is 502.
+const upstreamRateLimitedMessage = "upstream proxy rate limited"
+
+// writeUpstreamDialError answers a request whose upstream dial failed. A 429
+// from the upstream proxy is passed through, with its Retry-After when valid,
+// so clients can back off; everything else is an empty 502.
 func writeUpstreamDialError(w http.ResponseWriter, err error) {
 	code, retryAfter := upstreamProxyStatus(err)
-	msg, ok := upstreamStatusMessages[code]
-	if !ok {
+	if code != http.StatusTooManyRequests {
 		w.WriteHeader(http.StatusBadGateway)
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("X-Proxy-Error", msg)
-	if code == http.StatusTooManyRequests {
-		if seconds, err := strconv.Atoi(strings.TrimSpace(retryAfter)); err != nil || seconds <= 0 {
-			retryAfter = "1"
-		} else {
-			retryAfter = strconv.Itoa(seconds)
-		}
+	w.Header().Set("X-Proxy-Error", upstreamRateLimitedMessage)
+	if validRetryAfter(retryAfter) {
 		w.Header().Set("Retry-After", retryAfter)
 	}
 	w.WriteHeader(code)
-	fmt.Fprintf(w, "%s (%d)\n", msg, code)
+	fmt.Fprintf(w, "%s (%d)\n", upstreamRateLimitedMessage, code)
 }
