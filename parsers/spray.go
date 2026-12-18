@@ -324,7 +324,7 @@ func (bl *SprayResult) OutputLine() string {
 func (bl *SprayResult) String() string {
 	var line strings.Builder
 	line.WriteString(padding("["+bl.Source.Name()+"]", 9))
-	line.WriteString(fmt.Sprintf("%d", bl.Status))
+	line.WriteString(fmt.Sprintf("%d ", bl.Status))
 	line.WriteString(fmt.Sprintf("%4d", bl.BodyLength))
 	if bl.ExceedLength {
 		line.WriteString("(exceed)")
